@@ -1,2 +1,5 @@
 __pycache__/
 .pytest_cache/
+
+# Keep the removed prompt log out of future commits.
+PROMPTS.md
