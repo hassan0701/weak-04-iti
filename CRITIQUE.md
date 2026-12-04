@@ -1,73 +1,60 @@
-# Code review: Nool shipping fee calculator
+# Critique
 
-> Evidence-based review draft prepared with Copilot assistance. The assignment
-> asks for a personal critique; review and personalize the reflection before
-> submitting it.
+> This is an AI-assisted draft. Review it and rewrite the reflection in your
+> own words before submitting.
 
-## What Copilot got right
+## What worked
 
-1. **The weight boundary calculation uses decimal ceiling.** The parametrized
-   tests passed for 2.0 kg, 2.01 kg, and 3.01 kg; `python -m pytest -q`
-   reported 11 passed. The CLI also printed `ORD-032, 60.00`.
-2. **Validation happens before free shipping.** The test
-   `test_validation_precedes_free_shipping` passed for an unknown governorate
-   and zero weight when the total was 1500.00.
-3. **The generated input was reproducible and retained the requested cases.**
-   Running `make_data.py` twice in an isolated temporary directory produced
-   identical SHA-256 hashes, and the CSV included the 2.0, 2.01, 1500.00,
-   unknown-governorate, and zero-weight rows.
+- The fee uses `Decimal` and rounds extra weight up. `python -m pytest -q`
+  passed all 11 tests, including the 2.0, 2.01, and 3.01 kg cases.
+- Validation runs before free shipping. Tests passed for an unknown place and
+  zero weight when the total was 1500.00.
+- Two runs of `make_data.py` produced identical SHA-256 hashes. The CSV had
+  the requested edge-case rows.
 
-## What Copilot got wrong
+## Problems found
 
-### 1. Direct fee results do not consistently carry two decimal places
+### 1. Direct results do not always show two decimal places
 
-| Field | Finding |
-|---|---|
-| Problem | The calculation returns a `Decimal` whose exponent is not consistently cents. |
-| Code | [shipping.py](./shipping.py#L42) returns `zone_fee + extra_units * EXTRA_KG_FEE` without quantizing the result. |
-| Input | `shipping_fee("Cairo", Decimal("2.001"), Decimal("100"))` |
-| Expected vs got | Expected display scale: `Decimal("60.00")`; got `Decimal("60")` (`str()` is `"60"`). They compare numerically equal, and the CLI formats this as `60.00`. |
-| How found | Ran the probe against the function and printed `repr()`, `str()`, and `.2f` formatting. |
-| Why it matters | Callers using the returned `Decimal` directly for display see inconsistent monetary precision. The existing equality assertions do not check the exponent. |
+- **Code:** [shipping.py](./shipping.py#L42) returns the fee without setting
+  its decimal scale.
+- **Input:** `shipping_fee("Cairo", Decimal("2.001"), Decimal("100"))`
+- **Expected / got:** Expected display `60.00`; the function returns
+  `Decimal("60")`. These compare as equal, and the CLI displays `60.00`.
+- **How found:** Printed `repr()`, `str()`, and two-decimal formatting.
+- **Why it matters:** A caller displaying the returned value directly may show
+  inconsistent money formatting.
 
-### 2. A UTF-8 BOM in the CSV header stops the command
+### 2. A UTF-8 BOM makes the CSV fail
 
-| Field | Finding |
-|---|---|
-| Problem | The CSV reader does not account for a UTF-8 BOM. |
-| Code | [shipping.py](./shipping.py#L50) opens with `encoding="utf-8"`; the BOM remains attached to the first header name. |
-| Input | UTF-8-BOM CSV containing `order_id,governorate,weight_kg,order_total` and row `X1,Cairo,1,100.00`. |
-| Expected vs got | Expected row output: `X1, 50.00`; got no output, exit code 1, and `KeyError: 'order_id'`. |
-| How found | Wrote a BOM-prefixed CSV in a temporary directory and ran `python shipping.py <file>`. |
-| Why it matters | A UTF-8 CSV saved with a BOM (for example, by spreadsheet software) cannot be processed. |
+- **Code:** [shipping.py](./shipping.py#L50) opens the file with `utf-8`.
+- **Input:** A BOM-prefixed CSV with row `X1,Cairo,1,100.00`.
+- **Expected / got:** Expected `X1, 50.00`; instead the command prints nothing,
+  exits with code 1, and raises `KeyError: 'order_id'`.
+- **How found:** Ran the command on a BOM-prefixed temporary CSV.
+- **Why it matters:** CSVs saved with a UTF-8 BOM cannot be read.
 
-### 3. Malformed numeric text aborts the whole command
+### 3. Bad number text stops the command
 
-| Field | Finding |
-|---|---|
-| Problem | `Decimal()` parsing failures are not handled by the CLI's `ValueError` handler. |
-| Code | [shipping.py](./shipping.py#L54)–[shipping.py](./shipping.py#L60) converts the CSV values inside a `try` that catches only `ValueError`. |
-| Input | CSV row `X2,Cairo,abc,100.00`. |
-| Expected vs got | The spec does not define an error code for malformed numbers. The observed behavior is no row output, exit code 1, and `decimal.InvalidOperation` traceback; later rows are not processed. |
-| How found | Ran the CLI with that row in a temporary CSV. |
-| Why it matters | One malformed numeric value terminates processing instead of producing a controlled per-row outcome. The spec should define the intended error policy. |
+- **Code:** [shipping.py](./shipping.py#L54)–[shipping.py](./shipping.py#L60)
+  catches `ValueError`, but `Decimal("abc")` raises `InvalidOperation`.
+- **Input:** `X2,Cairo,abc,100.00`
+- **Expected / got:** The spec does not define an error code for this input.
+  The command instead exits with code 1 and prints a traceback.
+- **How found:** Ran the command on a temporary CSV containing that row.
+- **Why it matters:** One malformed number stops processing the file.
 
-## What had to change
+## What changed
 
-| # | Change | Why | How checked | Commit |
-|---|---|---|---|---|
-| 1 | No post-generation changes were made to `shipping.py` or the tests. | The earlier follow-up was limited to data verification; the findings above remain unresolved. | The reproductions above show the current behavior. | None |
-| 2 | The README test command uses `python -m pytest`. | The bare `pytest` entry point failed to import `shipping` in this environment. | `python -m pytest -q`: 11 passed. | `f30242a` |
+- No changes were made to `shipping.py` or the tests after the initial
+  implementation. The issues above are still present.
+- The README uses `python -m pytest` because bare `pytest` could not import
+  `shipping` in this environment. `python -m pytest -q` passed 11 tests.
+- Commit `f30242a` contains the initial implementation. There is no separate
+  fix commit; `5aa1430` is a merge commit.
 
-The initial implementation is in commit `f30242a`. The current history has no
-separate correction commit; `5aa1430` is a merge commit, not a code fix. Thus,
-the required generated-version-then-fix commit sequence was not completed.
+## Reflection — rewrite in your own words
 
-## Reflection draft
-
-Copilot was useful for translating the written fee rules into Decimal-based
-calculation and boundary tests. I would not rely on generated code's CSV
-handling without probing file encodings and malformed values. I would add an
-explicit BOM policy and malformed-number behavior to the spec, then test both.
-This reflection is AI-assisted and should be rewritten in my own words before
-submission.
+Copilot helped turn the fee rules into code and boundary tests. I would check
+file handling and malformed input myself. I would add rules for BOM files and
+bad numbers to the spec, then write tests for them.
